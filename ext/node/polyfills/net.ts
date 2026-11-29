@@ -2580,18 +2580,32 @@ function _createServerHandle(
         return _createServerHandle(DEFAULT_IPV4_ADDR, port, 4, null, flags);
       }
 
-      err = (handle as TCP).bind6(DEFAULT_IPV6_ADDR, port ?? 0, flags ?? 0);
+      try {
+        err = (handle as TCP).bind6(DEFAULT_IPV6_ADDR, port ?? 0, flags ?? 0);
+      } catch (e) {
+        // A permission check throws instead of returning an error code.
+        handle.close();
+        throw e;
+      }
       if (err) {
         handle.close();
         return _createServerHandle(DEFAULT_IPV4_ADDR, port, 4, null, flags);
       }
-    } else if (addressType === 6) {
-      err = (handle as TCP).bind6(address, port ?? 0, flags ?? 0);
-    } else if (isTCP) {
-      err = (handle as TCP).bindWithFlags(address, port ?? 0, flags ?? 0);
     } else {
-      // deno-lint-ignore deno-internal/prefer-primordials -- libuv handle.bind(), not Function.prototype.bind
-      err = handle.bind(address);
+      try {
+        if (addressType === 6) {
+          err = (handle as TCP).bind6(address, port ?? 0, flags ?? 0);
+        } else if (isTCP) {
+          err = (handle as TCP).bindWithFlags(address, port ?? 0, flags ?? 0);
+        } else {
+          // deno-lint-ignore deno-internal/prefer-primordials -- libuv handle.bind(), not Function.prototype.bind
+          err = handle.bind(address);
+        }
+      } catch (e) {
+        // A permission check throws instead of returning an error code.
+        handle.close();
+        throw e;
+      }
     }
   }
 
@@ -2698,38 +2712,48 @@ function _setupListenHandle(
     debug("setupListenHandle: create a handle");
 
     let rval = null;
+    // A permission check in `bind` throws (`NotCapable`) instead of
+    // returning an error code. Report it below as Node reports a failed
+    // bind, with an `error` event, rather than throwing from `listen()` or
+    // from a DNS lookup callback.
+    let refusal = null;
 
-    // Try to bind to the unspecified IPv6 address, see if IPv6 is available.
-    // A wildcard IPv6 socket also accepts IPv4 traffic via dual-stack,
-    // matching Node's default. Windows is kept on the IPv4-only path because
-    // the dual-stack socket option doesn't reliably accept IPv4 connections
-    // there in our environment.
-    //
-    // REF: https://github.com/denoland/deno/issues/10762
-    if (!address && typeof fd !== "number") {
-      if (isWindows) {
-        address = DEFAULT_IPV4_ADDR;
-        addressType = 4;
-      } else {
-        rval = _createServerHandle(DEFAULT_IPV6_ADDR, port, 6, fd, flags);
-
-        if (typeof rval === "number") {
-          rval = null;
+    try {
+      // Try to bind to the unspecified IPv6 address, see if IPv6 is available.
+      // A wildcard IPv6 socket also accepts IPv4 traffic via dual-stack,
+      // matching Node's default. Windows is kept on the IPv4-only path because
+      // the dual-stack socket option doesn't reliably accept IPv4 connections
+      // there in our environment.
+      //
+      // REF: https://github.com/denoland/deno/issues/10762
+      if (!address && typeof fd !== "number") {
+        if (isWindows) {
           address = DEFAULT_IPV4_ADDR;
           addressType = 4;
         } else {
-          address = DEFAULT_IPV6_ADDR;
-          addressType = 6;
+          rval = _createServerHandle(DEFAULT_IPV6_ADDR, port, 6, fd, flags);
+
+          if (typeof rval === "number") {
+            rval = null;
+            address = DEFAULT_IPV4_ADDR;
+            addressType = 4;
+          } else {
+            address = DEFAULT_IPV6_ADDR;
+            addressType = 6;
+          }
         }
       }
+
+      if (rval === null) {
+        rval = _createServerHandle(address, port, addressType, fd, flags);
+      }
+    } catch (e) {
+      refusal = e;
     }
 
-    if (rval === null) {
-      rval = _createServerHandle(address, port, addressType, fd, flags);
-    }
-
-    if (typeof rval === "number") {
-      const error = uvExceptionWithHostPort(rval, "listen", address, port);
+    if (refusal !== null || typeof rval === "number") {
+      const error = refusal ??
+        uvExceptionWithHostPort(rval as number, "listen", address, port);
       // Publish to the `net.server.listen` tracingChannel synchronously
       // (before the deferred error emit) so subscribers see the result
       // even if a caller immediately unsubscribes after `Server.listen()`

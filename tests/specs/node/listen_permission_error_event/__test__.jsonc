@@ -1,0 +1,24 @@
+{
+  "tests": {
+    // A listen or bind that permissions refuse is reported as Node reports a
+    // failed one: an `error` event, not an exception thrown from `listen()`
+    // or from a DNS lookup callback, where nothing can catch it.
+    "tcp_any_address": {
+      "args": "run --no-prompt main.mjs tcp",
+      "output": "error event: NotCapable\n"
+    },
+    "tcp_host": {
+      "args": "run --no-prompt main.mjs tcp_host",
+      "output": "error event: NotCapable\n"
+    },
+    "udp": {
+      "args": "run --no-prompt main.mjs udp",
+      "output": "error event: NotCapable\n"
+    },
+    "unix_socket": {
+      "if": "unix",
+      "args": "run --no-prompt main.mjs unix",
+      "output": "error event: NotCapable\n"
+    }
+  }
+}

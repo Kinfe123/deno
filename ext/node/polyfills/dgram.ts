@@ -519,11 +519,21 @@ class Socket extends EventEmitter {
         return; // Handle has been closed in the mean time
       }
 
-      // deno-lint-ignore deno-internal/prefer-primordials -- UDP handle's bind method, not Function.prototype.bind
-      const err = state.handle.bind(ip, port as number || 0, flags);
+      // A permission check in `bind` throws (`NotCapable`) instead of
+      // returning an error code. Report it as a failed bind, with an `error`
+      // event, rather than throwing from the DNS lookup callback.
+      let err;
+      let refusal = null;
+      try {
+        // deno-lint-ignore deno-internal/prefer-primordials -- UDP handle's bind method, not Function.prototype.bind
+        err = state.handle.bind(ip, port as number || 0, flags);
+      } catch (e) {
+        refusal = e;
+      }
 
-      if (err) {
-        const ex = exceptionWithHostPort(err, "bind", ip, port as number);
+      if (refusal !== null || err) {
+        const ex = refusal ??
+          exceptionWithHostPort(err, "bind", ip, port as number);
         state.bindState = BIND_STATE_UNBOUND;
         this.emit("error", ex);
 
